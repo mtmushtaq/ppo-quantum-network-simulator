@@ -46,14 +46,14 @@ This public implementation demonstrates the environment design, RL formulation, 
 
 The scheduler maximizes request service and link quality while penalizing expired requests:
 
-$$
+$
 \max_{\pi} \sum_{t=0}^{T}
 \left(
 \alpha \frac{N_{\mathrm{served},t}(\pi)}{N_{\mathrm{active},t}}
 + \beta F_{\mathrm{avg},t}
 - \delta N_{\mathrm{expired},t}(\pi)
 \right).
-$$
+$
 
 The expression inside the summation is used as the PPO reward. The default implementation uses $\alpha=0.45$, $\beta=0.30$, and $\delta=0.25$.
 

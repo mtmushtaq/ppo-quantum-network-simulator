@@ -1,103 +1,183 @@
 # PPO-Based Entanglement Scheduler for LEO Satellite Quantum Networks
 
 [![Python](https://img.shields.io/badge/Python-3.9%2B-blue?logo=python)](https://www.python.org/)
-[![PyTorch](https://img.shields.io/badge/PyTorch-2.x-red?logo=pytorch)](https://pytorch.org/)
+[![PyTorch](https://img.shields.io/badge/PyTorch-CUDA-red?logo=pytorch)](https://pytorch.org/)
 [![Stable-Baselines3](https://img.shields.io/badge/SB3-MaskablePPO-purple)](https://github.com/Stable-Baselines-Team/stable-baselines3-contrib)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Paper](https://img.shields.io/badge/Paper-IEEE-blue)](https://arxiv.org/)
-
----
+[![License: CC0--1.0](https://img.shields.io/badge/License-CC0--1.0-green.svg)](LICENSE)
 
 ## Overview
 
-This repository contains the full implementation of the framework presented in:
+This repository is a research simulator for training and evaluating a constrained reinforcement-learning scheduler in a LEO satellite quantum-network setting. The reference implementation uses a **single MaskablePPO agent** to make sequential scheduling decisions for requests drawn from dynamic sender queues. It is not a multi-agent RL implementation and it does not represent an on-device or hardware deployment.
 
-> **"Optimal Solution for Entanglement Rate and Fidelity Maximization under Requests Expiration Constraint for Free-Space Quantum Networks"**
-> Muhammad Tauseef Mushtaq, Vito Guida, Nicola Cordeschi
-> Department of Electrical and Information Engineering, Politecnico di Bari
+The recommended implementation is [`PPO3V3/`](PPO3V3/). It models dynamic per-sender queues and evaluates one active request at a time within a 22 ms physical macro-step. [`PPO3/`](PPO3/) is retained as an earlier fixed-queue implementation.
 
-We address the problem of scheduling entanglement requests in Low Earth Orbit (LEO) satellite quantum networks using a physics-grounded Markov Decision Process (MDP) solved with Proximal Policy Optimization (PPO) and dynamic action masking. The environment integrates a complete physical-layer model containing free-space diffraction, atmospheric attenuation, iterative entanglement purification, probabilistic swapping for end-to-end connection, and time-decaying fidelity decoherence. The simulator also obtains Starlink orbital ephemeris data and tests and validates the optimal solutions under the available satellites constraint.
+The environment combines:
 
-Against a fidelity-greedy deterministic baseline, the trained PPO agent achieves:
+- visibility intervals from an externally supplied satellite/ground-station CSV;
+- free-space diffraction and atmospheric attenuation;
+- link-fidelity calculation and iterative purification;
+- a constrained action space with dynamic masking for unavailable or already allocated satellites;
+- PPO training and a fidelity-greedy baseline evaluated over the same visibility data.
 
-- **↑ 84% higher throughput** (served requests per second) at Time-To-Live (TTL) = 1 s
-- **↓ 4× fewer expired requests** at TTL = 1 s
-- **Stable 110–122 req/s** across all TTL regimes (1 s – 5 s)
-- **> 99.9% success rate** and **~94% average fidelity** in all configurations
+## Important reproducibility note
 
-The Greedy baseline *degrades* as TTL increases(queue congestion) while the PPO exploits longer coherence windows, demonstrating that AI-driven scheduling is a necessary complement to hardware improvements in future quantum network infrastructure.
+The source archive does **not** include:
 
+- `data/simultaneous_visibility_3_stations_19-20_train.csv`;
+- `data/simultaneous_visibility_3_stations_20-21_test.csv`;
+- trained model checkpoints under `PPO3V3/models/`; or
+- generated `results_ppo.json` and `results_greedy.json` files.
 
----
+Consequently, this repository is not executable immediately after cloning. To reproduce a training or evaluation run, obtain or generate the two visibility CSV files described below, then train a checkpoint locally before running the test script. The figures in [`images/`](images/) are archived outputs from prior experiments; this archive alone cannot regenerate them.
 
-## Mathematical Formulation
+## What the policy learns
 
-### Key Variables
+At each micro-step, the policy chooses one of the five highest-fidelity visible satellites or a **defer** action. Dynamic action masking prevents selection of satellites that are unavailable for the current source-destination request or have already been allocated within the active macro-step.
 
-| Symbol | Description |
-|---|---|
-| $N_{served,t}$ | Requests that completed all 3 entangled pairs at timestep $t$ |
-| $N_{total}$ | Total requests in queue (fixed at 3) |
-| $F_{avg,t}$ | Average post-purification fidelity of links established at $t$ |
-| $N_{expired,t}$ | Requests dropped at $t$ because wait time exceeded TTL |
-| $\alpha, \beta, \delta$ | Normalized weights for throughput, fidelity, and expiry penalty |
-| $\pi$ | Scheduling policy (satellite selection logic) |
-| TTL | Time-To-Live coherence limit (seconds) |
+The environment state is a 59-dimensional vector:
 
----
+- current request: source ground station, destination ground station, normalized waiting time, and generated-pair count (14 values for a six-station topology);
+- candidate satellites: elevation, distance, estimated fidelity, and a six-bit ground-station visibility mask for each of the top five satellites (45 values).
 
-### Optimization Problem
+The reward used by `PPO3V3/quantum_env.py` is:
 
-The scheduler maximizes cumulative entanglement throughput, quantum link quality, and TTL compliance over an episode $[0, T]$:
+```math
+R_t = \alpha \frac{N_{\mathrm{served},t}}{N_{\mathrm{active},t}}
+      + \beta F_{\mathrm{avg},t}
+      - \delta N_{\mathrm{expired},t},
+```
 
-$$
-\max_{\pi} \sum_{t=0}^{T} \left( \alpha \frac{N_{served,t}(\pi)}{N_{total}} + \beta \cdot F_{avg,t}(\pi) - \delta \cdot N_{expired,t}(\pi) \right)
-$$
+where the default weights are `alpha = 0.45`, `beta = 0.30`, and `delta = 0.25`.
 
-The term inside the summation is used directly as the **instantaneous reward** $R_t$ in the PPO training loop.
+## Requirements
 
----
+- Python 3.9 or newer;
+- a CUDA-capable PyTorch installation. The training script explicitly uses `device="cuda"`;
+- NumPy, pandas, Gymnasium, Stable-Baselines3, SB3-Contrib, TensorBoard, and Matplotlib.
 
-### MDP Definition
+Create and activate an environment, then install the Python packages:
 
-**State** $S_t \in \mathbb{R}^{59}$: a concatenation of the active request's demand features ($Q_{current}$, 14-dim) and the top-5 satellites ranked by fidelity ($C_t$, 45-dim = 9 features × 5 satellites). Each satellite entry includes elevation angle, slant range, expected fidelity, and a 6-bit LoS coverage mask over the six ground stations.
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
 
-**Action** $A_t \in \{0,\ldots,5\}$: indices 0–4 select one of the top-5 satellites; index 5 defers the request. A dynamic boolean mask (computed per micro-step) forces probability to zero for any satellite lacking simultaneous LoS or already mutex-locked by a prior request in the same 22 ms macro-step.
+# Install the CUDA-enabled PyTorch build appropriate for your platform:
+# https://pytorch.org/get-started/locally/
+pip install torch
 
-**Reward** $R_t$:
+pip install numpy pandas matplotlib gymnasium stable-baselines3 sb3-contrib tensorboard
+```
 
-$$
-R_t = \alpha \left(\frac{N_{served}}{N_{total}}\right) + \beta \cdot F_{avg} - \delta \cdot N_{expired}
-$$
+> On a machine without CUDA, `train_ppo.py` will require a small source change from `device="cuda"` to `device="cpu"` or `device="auto"`. This README intentionally does not modify the experiment code.
 
-The micro-step architecture freezes the physical clock while the three concurrent requests are evaluated sequentially, reducing the action space from $\mathcal{O}(|S|^3)$ to $\mathcal{O}(|S|)$ per macro-step without sacrificing temporal consistency.
+## Visibility-data contract
 
----
+Create a `data/` directory at the repository root and supply the following files:
 
-## Results
+```text
+data/
+├── simultaneous_visibility_3_stations_19-20_train.csv
+└── simultaneous_visibility_3_stations_20-21_test.csv
+```
 
-### TTL Sensitivity (PPO vs. Greedy)
+Each CSV must provide these columns:
 
-PPO maintains stable throughput across all TTL regimes while the Greedy baseline degrades as TTL increases due to queue clogging.
+```text
+Name_sat
+Start_Time_UTC, End_Time_UTC
+GS_1, GS_2, GS_3
+Start_angle_GS_1, End_angle_GS_1
+Start_angle_GS_2, End_angle_GS_2
+Start_angle_GS_3, End_angle_GS_3
+Start_Distance_to_1, End_Distance_to_1
+Start_Distance_to_2, End_Distance_to_2
+Start_Distance_to_3, End_Distance_to_3
+```
 
-![Throughput vs TTL](images/ieee_throughput_vs_ttl.png)
-*Figure: Throughput comparison across TTL = 1–5 s.*
+`Start_Time_UTC` and `End_Time_UTC` must be parseable by pandas. Angles are interpreted as degrees and distances as kilometres. The code assumes a six-ground-station topology, split randomly into three source and three destination stations at reset. The test CSV must include the interval from `2026-02-19 20:05:00` to `2026-02-19 20:17:00`, because that window is hard-coded in the evaluation scripts.
 
-![Expired Requests vs TTL](images/ieee_expired_vs_ttl.png)
-*Figure: Expired requests comparison across TTL = 1–5 s.*
+## Run the current implementation
 
----
+All commands below assume the repository root is the current directory.
 
-### TTL = 1 s — Detailed Results
+### 1. Train the PPO policy
 
-All four PPO weight configurations achieve **≥ 99.9% success rate** and **~94% average fidelity**. The Greedy baseline reaches 97.5% success rate and 93.7% average fidelity at the same TTL.
+```bash
+cd PPO3V3
+python train_ppo.py
+```
 
-| Agent | $\alpha$ | $\beta$ | $\delta$ | Throughput | Req Generated | Req Served | Expired |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| PPO | 0.45 | 0.30 | 0.25 | 93 | 67,875 | 67,491 | 384 |
-| PPO | **0.30** | **0.45** | **0.25** | **120** | 86,888 | 86,705 | 183 |
-| PPO | 0.45 | 0.25 | 0.30 | 111 | 80,186 | 79,909 | 277 |
-| PPO | 0.25 | 0.30 | 0.45 | 114 | 82,645 | 82,420 | 225 |
-| **Greedy** | — | — | — | 65 | 46,920 | 45,757 | 1,163 |
+The script trains `MaskablePPO` for 100,000 timesteps with seed 42 and saves the checkpoint as:
 
-> Best PPO configuration (bold) delivers **84% higher throughput** and **6.3× fewer expired requests** than Greedy at TTL = 1 s.
+```text
+PPO3V3/models/ppo_trained_maskable.zip
+```
+
+TensorBoard logs are written to `PPO3V3/ppo_tensorboard/`.
+
+### 2. Evaluate the trained policy
+
+```bash
+python test_ppo.py
+```
+
+The script loads `models/ppo_trained_maskable`, evaluates the hard-coded test interval with deterministic policy actions, and writes `results_ppo.json`.
+
+### 3. Run the aligned greedy baseline
+
+```bash
+python SimulatorGreedy_alignedToPPO3.py
+```
+
+This baseline applies the same visibility CSV and queue logic, selecting the highest-fidelity currently valid satellite. It writes `results_greedy.json`.
+
+### 4. Plot the comparison
+
+```bash
+python plot_results.py
+```
+
+The plotting script reads `results_ppo.json` and `results_greedy.json` from the current `PPO3V3/` directory. Run it only after both evaluation outputs have been created.
+
+## Repository layout
+
+```text
+PPO3V3/                         Current dynamic-queue implementation
+├── quantum_env.py               Gymnasium environment, state, reward, and action masks
+├── physics_engine.py            Link attenuation, fidelity, and purification calculations
+├── train_ppo.py                 MaskablePPO training entry point
+├── test_ppo.py                  Deterministic PPO evaluation entry point
+├── SimulatorGreedy_alignedToPPO3.py
+│                                 Fidelity-greedy baseline
+└── plot_results.py              PPO-versus-greedy plotting
+
+PPO3/                            Earlier fixed-queue implementation
+images/                          Archived benchmark figures
+CITATION.Cff                     Citation metadata
+LICENSE                          CC0 1.0 Universal
+```
+
+## Scope and limitations
+
+- This is a simulation-based research implementation, not a flight-qualified, embedded, or real-time deployment.
+- Satellite visibility is read from CSV files; this repository does not generate orbital ephemerides or visibility intervals.
+- The `PhysicsEngine` exposes an end-to-end-probability helper, but the current environment's scheduling transition uses the deterministic three-pair update implemented in `quantum_env.py`.
+- The provided archive contains no package lockfile or fixed dependency versions. Record your Python, PyTorch, CUDA, and package versions when reproducing an experiment.
+- The extended research work associated with this project remains confidential pending publication. This repository should be treated as a public preliminary implementation.
+
+## Archived benchmark figures
+
+The following figures are retained as reported experimental outputs. Because the source archive omits the visibility data, checkpoint, and result JSON files, they should not be interpreted as independently reproducible from this release alone.
+
+![Throughput versus TTL](images/ieee_throughput_vs_ttl.png)
+
+![Expired requests versus TTL](images/ieee_expired_vs_ttl.png)
+
+## Citation
+
+If you use this software, please cite it using the metadata in [`CITATION.Cff`](CITATION.Cff).
+
+## License
+
+This project is released under [CC0 1.0 Universal](LICENSE).

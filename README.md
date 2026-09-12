@@ -118,3 +118,11 @@ If this work is useful in your research, please cite the repository using [`CITA
 ## License
 
 This project is released under the [CC0 1.0 Universal](LICENSE) public-domain dedication.
+
+## Contact
+
+**Muhammad Tauseef Mushtaq**
+PhD, Department of Electrical and Information Engineering
+Politecnico di Bari, Italy
+📧 m.mushtaq@phd.poliba.it
+🔗 https://www.linkedin.com/in/tauseef-mushtaq/
